@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Next-Gen Subway FPS Benchmark Engine</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #020204; font-family: 'Courier New', monospace; user-select: none; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        /* Tactical HUD */
+        #hud { position: absolute; top: 25px; left: 25px; color: #00ffaa; text-shadow: 0 0 8px rgba(0,255,170,0.6); pointer-events: none; font-size: 14px; line-height: 1.6; background: rgba(5,10,15,0.6); padding: 15px; border-left: 3px solid #00ffaa; border-radius: 0 8px 8px 0; }
+        .val { color: #ffffff; font-weight: bold; }
+        
+        /* Crosshair */
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 16px; height: 16px; transform: translate(-50%, -50%); pointer-events: none; }
+        #crosshair::before, #crosshair::after { content: ''; position: absolute; background: #00ffaa; box-shadow: 0 0 5px #00ffaa; }
+        #crosshair::before { top: 7px; left: 0; width: 16px; height: 2px; }
+        #crosshair::after { top: 0; left: 7px; width: 2px; height: 16px; }
+
+        /* Weapon Positioning */
+        #weapon-container { position: absolute; bottom: 0; right: 10%; width: 420px; height: 350px; pointer-events: none; transform-origin: bottom right; transition: transform 0.05s ease-out; }
+
+        /* Start Screen Overlay */
+        #blocker { position: absolute; width: 100%; height: 100%; background: radial-gradient(circle, #101520 0%, #030508 100%); display: flex; flex-direction: column; justify-content: center; align-items: center; color: white; text-align: center; cursor: pointer; }
+        #instructions { font-size: 28px; color: #00ffaa; text-shadow: 0 0 15px #00ffaa; letter-spacing: 2px; font-weight: bold; }
+        .details { color: #8899a6; margin-top: 15px; font-size: 14px; max-width: 500px; line-height: 1.5; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="blocker">
+        <div id="instructions">INITIALIZE PROTOCOL: SUBWAY_ULTRA</div>
+        <p class="details">WASD = Tactical Movement | MOUSE = Look | LEFT CLICK = Fire<br><br><span style="color:#ff3366;">[System Note: Audio is procedurally generated via Web Audio API]</span></p>
+    </div>
+
+    <div id="hud">
+        CORE_ENGINE: VERTEX_FPS_V2<br>
+        BENCHMARK: <span id="fps-val" class="val">--</span> FPS<br>
+        ELIMINATIONS: <span id="score-val" class="val">0</span><br>
+        GEO_BATCHES: <span class="val">RENDER_ACTIVE</span>
+    </div>
+
+    <div id="crosshair"></div>
+    
+    <!-- Sophisticated Procedural Weapon Layout -->
+    <div id="weapon-container">
+        <svg width="100%" height="100%" viewBox="0 0 300 300">
+            <!-- Gun Body Structure -->
+            <path d="M 50 300 L 120 120 L 180 115 L 220 140 L 260 300 Z" fill="#15161a" stroke="#2c2e35" stroke-width="3"/>
+            <!-- Top Rail & Sight Scope -->
+            <rect x="115" y="98" width="55" height="18" fill="#0f1012" rx="2"/>
+            <rect x="125" y="90" width="35" height="9" fill="#1c1d22"/>
+            <circle cx="142" cy="94" r="3" fill="#ff3366" id="laser-sight"/>
+            <!-- Barrel Shroud -->
+            <polygon points="120,120 70,125 70,140 125,145" fill="#0b0c0e"/>
+            <!-- Handguard Details -->
+            <line x1="130" y1="140" x2="160" y2="220" stroke="#3a3d46" stroke-width="4"/>
+            <line x1="140" y1="140" x2="170" y2="220" stroke="#3a3d46" stroke-width="4"/>
+        </svg>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script>
+        let camera, scene, renderer, audioCtx;
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        let prevTime = performance.now();
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        
+        let score = 0;
+        let fpsCount = 0, lastFpsUpdate = 0;
+        let targets = [];
+        let particles = [];
+        let muzzleFlashLight;
+
+        const blocker = document.getElementById('blocker');
+        const weaponContainer = document.getElementById('weapon-container');
+        
+        let pitch = 0, yaw = 0;
+        let walkCycle = 0; // Track movement for weapon bobbing
+
+        init();
+        animate();
+
+        function init() {
+            // Audio Initialization on demand to satisfy browser policies
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020305);
+            scene.fog = new THREE.FogExp2(0x020305, 0.028);
+
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 2, 0);
+
+            // Light Riggs
+            const ambient = new THREE.AmbientLight(0xffffff, 0.02);
+            scene.add(ambient);
+
+            // High-intensity overhead station lights
+            for(let z = 60; z > -400; z -= 30) {
+                let light = new THREE.PointLight(0xffddaa, 0.9, 40); // Warm industrial tone
+                light.position.set(0, 7.8, z);
+                scene.add(light);
+                
+                // Physical lamp fixture
+                let fixGeo = new THREE.BoxGeometry(1.5, 0.1, 3);
+                let fixMat = new THREE.MeshBasicMaterial({color: 0xfff5ea});
+                let fixture = new THREE.Mesh(fixGeo, fixMat);
+                fixture.position.set(0, 7.95, z);
+                scene.add(fixture);
+            }
+
+            // Gun Muzzle Flash Light Source (Initially invisible)
+            muzzleFlashLight = new THREE.PointLight(0xffaa44, 0, 15);
+            scene.add(muzzleFlashLight);
+
+            // Architecture Setup
+            // Concrete Modular Floor plates
+            const floorGeo = new THREE.PlaneGeometry(24, 800);
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0x16161a, roughness: 0.6, metalness: 0.1 });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.z = -200;
+            scene.add(floor);
+
+            // Subway Train Tracks ballast
+            const trackBedGeo = new THREE.BoxGeometry(7, 0.2, 800);
+            const trackBedMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0c, roughness: 0.9 });
+            const bedL = new THREE.Mesh(trackBedGeo, trackBedMat); bedL.position.set(-7, 0.1, -200);
+            const bedR = bedL.clone(); bedR.position.x = 7;
+            scene.add(bedL, bedR);
+
+            // Dark Concrete Textured Walls
+            const wallGeo = new THREE.BoxGeometry(1, 14, 800);
+            const wallMat = new THREE.MeshStandardMaterial({ color: 0x1c1d22, roughness: 0.8 });
+            const wL = new THREE.Mesh(wallGeo, wallMat); wL.position.set(-12, 4, -200);
+            const wR = wL.clone(); wR.position.x = 12;
+            scene.add(wL, wR);
+
+            // Structural Ceiling Roof Arches / Beams
+            const beamGeo = new THREE.BoxGeometry(24, 0.6, 1.5);
+            const beamMat = new THREE.MeshStandardMaterial({ color: 0x0d0e12, roughness: 0.5 });
+            for(let z = 60; z > -400; z -= 15) {
+                let beam = new THREE.Mesh(beamGeo, beamMat);
+                beam.position.set(0, 7.8, z);
+                scene.add(beam);
+            }
+
+            // Initial Target Population
+            for(let i=0; i<18; i++) spawnTarget();
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.0;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // Pointer Control Triggers
+            blocker.addEventListener('click', () => {
+                blocker.requestPointerLock();
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+            });
+
+            document.addEventListener('pointerlockchange', () => {
+                blocker.style.display = document.pointerLockElement === blocker ? 'none' : 'flex';
+            });
+
+            document.addEventListener('mousemove', (e) => {
+                if (document.pointerLockElement !== blocker) return;
+                yaw -= e.movementX * 0.0018;
+                pitch -= e.movementY * 0.0018;
+                pitch = Math.max(-Math.PI / 2.3, Math.min(Math.PI / 2.3, pitch));
+                camera.rotation.order = "YXZ";
+                camera.rotation.set(pitch, yaw, 0);
+            });
+
+            // Action inputs
+            window.addEventListener('keydown', (e) => handleKey(e, true));
+            window.addEventListener('keyup', (e) => handleKey(e, false));
+            document.addEventListener('mousedown', (e) => {
+                if (document.pointerLockElement === blocker && e.button === 0) fireWeapon();
+            });
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        function handleKey(e, isDown) {
+            switch (e.code) {
+                case 'KeyW': moveForward = isDown; break;
+                case 'KeyA': moveLeft = isDown; break;
+                case 'KeyS': moveBackward = isDown; break;
+                case 'KeyD': moveRight = isDown; break;
+            }
+        }
+
+        function spawnTarget() {
+            // Enhanced aesthetic target: Core sphere wrapped in a crystal frame
+            const group = new THREE.Group();
+            
+            const coreGeo = new THREE.SphereGeometry(0.4, 8, 8);
+            const coreMat = new THREE.MeshBasicMaterial({ color: 0xff3366 });
+            const core = new THREE.Mesh(coreGeo, coreMat);
+            group.add(core);
+
+            const shellGeo = new THREE.IcosahedronGeometry(0.7, 0);
+            const shellMat = new THREE.MeshBasicMaterial({ color: 0xffaa00, wireframe: true });
+            const shell = new THREE.Mesh(shellGeo, shellMat);
+            group.add(shell);
+
+            group.position.set(
+                (Math.random() - 0.5) * 20,
+                1.5 + Math.random() * 4,
+                -20 - (Math.random() * 260)
+            );
+
+            scene.add(group);
+            targets.push(group);
+        }
+
+        // Procedural Audio Synthesizer Engine
+        function playProceduralSound(type) {
+            if(!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'shoot') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(320, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + 0.12);
+                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.12);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.13);
+            } else if (type === 'explosion') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(120, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(30, audioCtx.currentTime + 0.3);
+                gain.gain.setValueAtTime(0.4, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.35);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.36);
+            }
+        }
+
+        function fireWeapon() {
+            playProceduralSound('shoot');
+
+            // Visual Muzzle Flash Dynamic Light trigger
+            muzzleFlashLight.position.copy(camera.position).add(new THREE.Vector3(0, -0.3, -1).applyQuaternion(camera.quaternion));
+            muzzleFlashLight.intensity = 6.0;
+
+            // Hyper Recoil Animation
+            const lateralKick = (Math.random() - 0.5) * 15;
+            weaponContainer.style.transform = `translate(${lateralKick}px, 45px) scale(0.9) rotate(3deg)`;
+            
+            setTimeout(() => {
+                muzzleFlashLight.intensity = 0;
+                weaponContainer.style.transform = "none";
+            }, 45);
+
+            // Dynamic Precision Raycasting
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+            // Flatten targets hierarchy array for raycaster tracking
+            const rawTargets = targets.map(t => t.children[1]); 
+            const intersects = raycaster.intersectObjects(rawTargets);
+
+            if (intersects.length > 0) {
+                const hitShell = intersects[0].object;
+                const targetGroup = hitShell.parent;
+                
+                triggerExplosionDebris(targetGroup.position);
+                playProceduralSound('explosion');
+
+                scene.remove(targetGroup);
+                targets = targets.filter(t => t !== targetGroup);
+                
+                score++;
+                document.getElementById('score-val').innerText = score;
+                spawnTarget();
+            }
+        }
+
+        function triggerExplosionDebris(pos) {
+            // Generate glowing physical explosion shards
+            const particleCount = 12;
+            const geom = new THREE.BoxGeometry(0.15, 0.15, 0.15);
+            const mat = new THREE.MeshBasicMaterial({ color: 0xff6600 });
+
+            for(let i=0; i<particleCount; i++) {
+                const p = new THREE.Mesh(geom, mat);
+                p.position.copy(pos);
+                p.userData = {
+                    velocity: new THREE.Vector3(
+                        (Math.random() - 0.5) * 8,
+                        (Math.random() - 0.2) * 8,
+                        (Math.random() - 0.5) * 8
+                    ),
+                    life: 1.0
+                };
+                scene.add(p);
+                particles.push(p);
+            }
+        }
+
+        // --- CYCLE ENGINE LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+
+            // Frame Optimization Counter
+            fpsCount++;
+            if (time > lastFpsUpdate + 1000) {
+                document.getElementById('fps-val').innerText = Math.round((fpsCount * 1000) / (time - lastFpsUpdate));
+                fpsCount = 0;
+                lastFpsUpdate = time;
+            }
+
+            if (document.pointerLockElement === blocker) {
+                // Ground Acceleration Physics
+                velocity.x -= velocity.x * 12.0 * delta;
+                velocity.z -= velocity.z * 12.0 * delta;
+
+                direction.z = Number(moveForward) - Number(moveBackward);
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                if (moveForward || moveBackward) velocity.z -= direction.z * 140.0 * delta;
+                if (moveLeft || moveRight) velocity.x -= direction.x * 140.0 * delta;
+
+                camera.translateX(-velocity.x * delta);
+                camera.translateZ(velocity.z * delta);
+                
+                // Bounds enforcement height & side concrete barriers
+                camera.position.y = 2.2;
+                if (camera.position.x > 10.5) camera.position.x = 10.5;
+                if (camera.position.x < -10.5) camera.position.x = -10.5;
+
+                // Procedural Weapon Bobbing Math
+                if (moveForward || moveBackward || moveLeft || moveRight) {
+                    walkCycle += delta * 14;
+                    const bobX = Math.sin(walkCycle) * 4;
+                    const bobY = Math.abs(Math.cos(walkCycle)) * 6;
+                    weaponContainer.style.marginRight = `${bobX}px`;
+                    weaponContainer.style.marginBottom = `${bobY}px`;
+                } else {
+                    weaponContainer.style.marginRight = "0px";
+                    weaponContainer.style.marginBottom = "0px";
+                }
+
+                // Animate Hostile Matrices rotations
+                targets.forEach((t, i) => {
+                    t.children[1].rotation.x += 0.01;
+                    t.children[1].rotation.y += 0.02;
+                    t.position.y += Math.sin(time * 0.002 + i) * 0.005;
+                });
+
+                // Debris Particle Physics tracking loop
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    const p = particles[i];
+                    p.position.addScaledVector(p.userData.velocity, delta);
+                    p.userData.velocity.y -= 9.8 * delta; // Gravity effect
+                    p.userData.life -= delta * 2.0;
+
+                    if (p.userData.life <= 0) {
+                        scene.remove(p);
+                        particles.splice(i, 1);
+                    }
+                }
+            }
+
+            prevTime = time;
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
